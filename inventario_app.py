@@ -292,14 +292,23 @@ def leer_pdf_ml(archivo_subido):
 
         lineas = [l.strip() for l in texto.split("\n") if l.strip()]
         pedidos = []
+        envio_actual = "SIN_ENVIO"
         sku_actual = "SIN SKU"
+
         for linea in lineas:
-            if linea.startswith("SKU:"):
+            if linea.startswith("Envio:") or linea.startswith("Envío:"):
+                envio_actual = linea.split(":", 1)[1].strip()
+            elif linea.startswith("SKU:"):
                 sku_actual = linea.replace("SKU:", "").strip()
             elif linea.startswith("Cantidad:"):
                 match = re.search(r"Cantidad:\s*(\d+)", linea)
                 if match:
-                    pedidos.append({"sku": sku_actual, "cantidad": int(match.group(1))})
+                    pedidos.append({
+                        "envio": envio_actual,
+                        "sku": sku_actual,
+                        "cantidad": int(match.group(1))
+                    })
+                    envio_actual = "SIN_ENVIO"
                     sku_actual = "SIN SKU"
 
         idx_despacha = next((i for i, l in enumerate(lineas) if "Despacha tus productos cuanto antes" in l), -1)
@@ -313,9 +322,11 @@ def leer_pdf_ml(archivo_subido):
             if idx < len(pedidos):
                 cant = pedidos[idx]["cantidad"]
                 sku_ml = pedidos[idx]["sku"]
+                envio_id = pedidos[idx]["envio"]
                 productos = analizar_producto(titulo, sku_ml, cant)
                 for sku_real, cant_real in productos:
                     salidas_detectadas.append({
+                        "ENVIO_ID": envio_id,
                         "SKU": sku_real,
                         "CANTIDAD": cant_real,
                         "TITULO_ML": titulo,
@@ -331,7 +342,6 @@ except Exception as e:
     st.error(f"Error al conectar con Google Sheets: {e}")
     st.stop()
 
-# Asegura que los nombres de columnas no tengan espacios accidentales
 df_cat.columns = [c.strip().replace(" ", "_") for c in df_cat.columns]
 
 suma_ent = df_ent.groupby("SKU")["CANTIDAD"].sum().reset_index().rename(columns={"CANTIDAD": "ENTRADAS"}) if not df_ent.empty and "SKU" in df_ent.columns else pd.DataFrame(columns=["SKU", "ENTRADAS"])
@@ -360,21 +370,31 @@ with tab2:
     archivo_pdf = st.file_uploader("Sube el PDF de Mercado Libre", type=["pdf"])
     if archivo_pdf is not None:
         nombre_pdf = archivo_pdf.name
-        if not df_sal.empty and "ARCHIVO_PDF" in df_sal.columns and nombre_pdf in df_sal["ARCHIVO_PDF"].values:
-            st.warning(f"⚠️ El archivo **{nombre_pdf}** ya fue registrado antes.")
         detectados = leer_pdf_ml(archivo_pdf)
-        if not detectados:
-            st.info("No se encontraron aceites o anticongelantes en este PDF.")
+
+        # Filtramos los envíos que ya existen en Google Sheets
+        envios_guardados = set()
+        if not df_sal.empty and "ENVIO_ID" in df_sal.columns:
+            envios_guardados = set(df_sal["ENVIO_ID"].astype(str).str.strip())
+
+        nuevos = [d for d in detectados if str(d["ENVIO_ID"]).strip() not in envios_guardados]
+        repetidos_count = len(detectados) - len(nuevos)
+
+        if repetidos_count > 0:
+            st.warning(f"🛡️ Candado activo: Se ignoraron **{repetidos_count}** movimientos porque su número de Envío ya estaba registrado.")
+
+        if not nuevos:
+            st.info("No hay envíos nuevos con aceite o anticongelante para descontar en este PDF.")
         else:
-            df_det = pd.DataFrame(detectados)
+            df_det = pd.DataFrame(nuevos)
             st.dataframe(df_det.groupby("SKU")["CANTIDAD"].sum().reset_index(), hide_index=True)
             with st.expander("Ver detalle pedido por pedido"):
                 st.dataframe(df_det, use_container_width=True, hide_index=True)
             if st.button("✅ Confirmar y Descontar del Inventario", type="primary"):
                 fecha_hoy = datetime.now().strftime("%Y-%m-%d %H:%M")
-                filas = [[fecha_hoy, nombre_pdf, i["SKU"], int(i["CANTIDAD"]), i["TITULO_ML"]] for i in detectados]
+                filas = [[fecha_hoy, nombre_pdf, i["SKU"], int(i["CANTIDAD"]), i["TITULO_ML"], str(i["ENVIO_ID"])] for i in nuevos]
                 libro.worksheet("SALIDAS").append_rows(filas)
-                st.success(f"¡Listo! Se descontaron {len(filas)} movimientos.")
+                st.success(f"¡Listo! Se descontaron {len(filas)} movimientos nuevos.")
                 st.rerun()
 
 with tab3:
