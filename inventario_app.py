@@ -98,16 +98,126 @@ def detectar_aceite_en_cadena(cadena, es_vw_25, cantidad):
         res.append(("ELF2050", cantidad))
     elif "quaker" in c:
         res.append(("QUAK33", cantidad))
+import streamlit as st
+import pandas as pd
+import gspread
+from gspread.auth import DEFAULT_SCOPES
+from google.oauth2.service_account import Credentials
+from datetime import datetime
+import re
+import unicodedata
+from pypdf import PdfReader
+
+st.set_page_config(page_title="Inventario Aceites MAGAR", page_icon="🛢️", layout="wide")
+
+@st.cache_resource
+def conectar_sheets():
+    scopes = DEFAULT_SCOPES
+    try:
+        creds = Credentials.from_service_account_info(st.secrets["gcp_service_account"], scopes=scopes)
+    except Exception:
+        creds = Credentials.from_service_account_file("llave_google.json", scopes=scopes)
+    cliente = gspread.authorize(creds)
+    return cliente.open("INVENTARIO_ACEITES")
+
+def cargar_datos():
+    libro = conectar_sheets()
+    df_cat = pd.DataFrame(libro.worksheet("CATALOGO").get_all_records())
+    df_ent = pd.DataFrame(libro.worksheet("ENTRADAS").get_all_records())
+    df_sal = pd.DataFrame(libro.worksheet("SALIDAS").get_all_records())
+    return libro, df_cat, df_ent, df_sal
+
+def normalizar_texto(texto):
+    texto = unicodedata.normalize("NFKD", str(texto)).encode("ascii", "ignore").decode("utf-8")
+    return texto.lower().strip()
+
+def detectar_aceite_en_cadena(cadena, es_vw_25, cantidad):
+    c = normalizar_texto(cadena)
+    res = []
+
+    v_530 = any(x in c for x in ["5w30", "5w-30", "5w/30", "5-30"])
+    v_2050 = any(x in c for x in ["20w50", "20w-50", "20w/50", "20-50"])
+    v_1540 = any(x in c for x in ["15w40", "15w-40", "15w/40", "15-40"])
+    v_540 = any(x in c for x in ["5w40", "5w-40", "5w/40", "5-40"])
+    v_2560 = any(x in c for x in ["25w60", "25w-60", "25w/60", "25-60"])
+
+    m_mobil = any(x in c for x in ["mobil", "mbil"]) or bool(re.search(r"\bmob\b", c))
+    m_hella = any(x in c for x in ["hella", "hlla", "hela"])
+    m_motorcraft = any(x in c for x in ["motorcraft", "mtc"])
+    m_acdelco = any(x in c for x in ["acdelco", "ac delco", "ac-delc", "acdlco", "acdlc"])
+    m_mopar = "mopar" in c
+    m_roshfrans = any(x in c for x in ["roshfrans", "rosfrans", "rosh", "roshpack"])
+    m_total = "total" in c or "tot9000" in c or "tot5000" in c
+
+    # Autos GM que llevan ACDelco 5W-30 por defecto si no dicen otra marca
+    es_gm_530 = any(x in c for x in ["sonic", "cruze", "aveo", "tornado van", "spark", "g3", "trax", "onix"])
+
+    if v_540:
+        res.append(("ORI540", cantidad))
+        if es_vw_25: res.append(("ORI540-1", cantidad))
+        return res
+
+    if m_mobil:
+        if v_530:
+            res.append(("MOB530", cantidad))
+            if es_vw_25: res.append(("MOB530-1", cantidad))
+        elif v_2050:
+            res.append(("MOB2050", cantidad))
+        elif v_1540:
+            res.append(("MOB1540", cantidad))
+    elif m_hella:
+        if v_530:
+            res.append(("HEL530", cantidad))
+            if es_vw_25: res.append(("HEL530-1", cantidad))
+        elif v_2050:
+            res.append(("HEL2050", cantidad))
+        elif "anticongelante" in c or "33%" in c:
+            res.append(("HEL33", cantidad))
+    elif m_motorcraft:
+        if v_530: res.append(("MOT530", cantidad))
+        elif v_2050: res.append(("MOT2050", cantidad))
+    elif m_acdelco or (es_gm_530 and (v_530 or "dexos" in c or "sintetico" in c or "sintetic" in c or "spark ng" in c)):
+        if v_2050:
+            res.append(("ACD2050", cantidad))
+        else:
+            # Sonic 1.6, Cruze 1.8 o kits de 5LTS con ACDelco llevan Galón (4L) + 1 Litro
+            if any(x in c for x in ["sonic", "cruze", "5lts", "5 lts", "4+1", "3.78+1", "3.75+1"]):
+                res.append(("ACD530-4", cantidad))
+                res.append(("ACD530-1", cantidad))
+            # Solo galón de 3.75/4L (ej. Aveo NG 1.5, Spark NG 1.4)
+            elif any(x in c for x in ["4l", "4 l", "4 litros", "3.78", "3.75", "530-4", "aveo ng", "spark ng"]):
+                res.append(("ACD530-4", cantidad))
+            else:
+                # Garrafa de 5L (ej. Aveo 1.6 08-17, G3, Tornado Van)
+                res.append(("ACD530", cantidad))
+                if es_vw_25: res.append(("ACD530-1", cantidad))
+    elif m_mopar and v_2050:
+        res.append(("MOP2050", cantidad))
+    elif "liqui moly" in c or "liquimoly" in c or "mol530" in c:
+        if v_530 or "mol530" in c: res.append(("MOL530", cantidad))
+    elif "castrol" in c or "cas2560" in c:
+        if v_2560 or "cas2560" in c: res.append(("CAS2560", cantidad))
+    elif m_roshfrans:
+        if "anticongelante" in c or "5050" in c: res.append(("ROSH5050", cantidad))
+        else: res.append(("ROS2050", cantidad))
+    elif m_total:
+        if "9000" in c: res.append(("TOT9000530", cantidad))
+        elif v_530: res.append(("TOT5000530", cantidad))
+    elif "elf" in c and v_2050:
+        res.append(("ELF2050", cantidad))
+    elif "quaker" in c:
+        res.append(("QUAK33", cantidad))
     elif "refrigerante" in c or bool(re.search(r"\btf\b", c)):
         res.append(("TF", cantidad))
 
     return res
+
 def analizar_producto(titulo, sku_ml, cantidad):
     t = normalizar_texto(titulo)
     s = normalizar_texto(sku_ml)
 
     es_solo_filtros = ("3 filtros" in t or "3filtros" in t or "3fil" in s) and not any(
-        x in t for x in ["aceite", "5w", "20w", "15w", "mobil", "mob", "hella", "hlla", "motorcraft", "mopar", "acdelco"]
+        x in t for x in ["aceite", "5w", "20w", "15w", "mobil", "mob", "hella", "hlla", "motorcraft", "mopar", "acdelco", "acdlco"]
     )
     if es_solo_filtros:
         return []
@@ -115,7 +225,7 @@ def analizar_producto(titulo, sku_ml, cantidad):
     palabras_generales = [
         "aceite", "afinacion", "anticongelante", "refrigerante",
         "5w", "20w", "15w", "25w", "mobil", "mob", "mbil", "hella", "hlla",
-        "motorcraft", "acdelco", "mopar", "liqui moly", "castrol",
+        "motorcraft", "acdelco", "acdlco", "mopar", "liqui moly", "castrol",
         "roshfrans", "total", "elf", "quaker"
     ]
     if not any(p in t for p in palabras_generales) and not any(p in s for p in palabras_generales):
