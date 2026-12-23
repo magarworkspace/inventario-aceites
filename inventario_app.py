@@ -177,18 +177,19 @@ def detectar_aceite_en_cadena(cadena, es_vw_25, cantidad):
         if v_530: res.append(("MOT530", cantidad))
         elif v_2050: res.append(("MOT2050", cantidad))
     elif m_acdelco or (es_gm_530 and (v_530 or "dexos" in c or "sintetico" in c or "sintetic" in c or "spark ng" in c)):
+        # Candado: Si solo dice "acdelco" sin mencionar aceite, viscosidad ni afinación (ej. balatas), no es aceite
+        tiene_pista_aceite = any(x in c for x in ["aceite", "afinacion", "5w", "20w", "dexos", "sintetic", "3.75", "3.78", "5lts", "5 lts", "spark ng"])
+        if not tiene_pista_aceite:
+            return []
         if v_2050:
             res.append(("ACD2050", cantidad))
         else:
-            # Sonic 1.6, Cruze 1.8 o kits de 5LTS con ACDelco llevan Galón (4L) + 1 Litro
             if any(x in c for x in ["sonic", "cruze", "5lts", "5 lts", "4+1", "3.78+1", "3.75+1"]):
                 res.append(("ACD530-4", cantidad))
                 res.append(("ACD530-1", cantidad))
-            # Solo galón de 3.75/4L (ej. Aveo NG 1.5, Spark NG 1.4)
             elif any(x in c for x in ["4l", "4 l", "4 litros", "3.78", "3.75", "530-4", "aveo ng", "spark ng"]):
                 res.append(("ACD530-4", cantidad))
             else:
-                # Garrafa de 5L (ej. Aveo 1.6 08-17, G3, Tornado Van)
                 res.append(("ACD530", cantidad))
                 if es_vw_25: res.append(("ACD530-1", cantidad))
     elif m_mopar and v_2050:
@@ -211,6 +212,45 @@ def detectar_aceite_en_cadena(cadena, es_vw_25, cantidad):
         res.append(("TF", cantidad))
 
     return res
+
+def analizar_producto(titulo, sku_ml, cantidad):
+    t = normalizar_texto(titulo)
+    s = normalizar_texto(sku_ml)
+
+    # 1. Lista negra: Refacciones sueltas que NUNCA llevan aceite (aunque sean ACDelco, Hella, Motorcraft, etc.)
+    no_son_aceite = [
+        "balata", "bujia", "cable", "bobina", "bomba", "rotula", "bieleta",
+        "terminal", "amortiguador", "horquilla", "maza", "balero", "termostato",
+        "deposito", "sensor", "valvula", "banda", "distribucion", "junta", "soporte", "manguera"
+    ]
+    if any(palabra in t for palabra in no_son_aceite) and "afinacion" not in t and "cambio de aceite" not in t:
+        return []
+
+    # 2. Filtro de kits de "solo 3 filtros" sin aceite
+    es_solo_filtros = ("3 filtros" in t or "3filtros" in t or "3fil" in s) and not any(
+        x in t for x in ["aceite", "5w", "20w", "15w", "mobil", "mob", "hella", "hlla", "motorcraft", "mopar", "acdelco", "acdlco"]
+    )
+    if es_solo_filtros:
+        return []
+
+    palabras_generales = [
+        "aceite", "afinacion", "anticongelante", "refrigerante",
+        "5w", "20w", "15w", "25w", "mobil", "mob", "mbil", "hella", "hlla",
+        "motorcraft", "acdelco", "acdlco", "mopar", "liqui moly", "castrol",
+        "roshfrans", "total", "elf", "quaker"
+    ]
+    if not any(p in t for p in palabras_generales) and not any(p in s for p in palabras_generales):
+        return []
+
+    es_vw_25 = ("2.5" in t or "6lt" in t or "6tl" in t or "6l" in s) and any(
+        x in t for x in ["vw", "volkswagen", "jetta", "bora", "passat", "beetle", "bettle", "golf"]
+    )
+
+    resultados = detectar_aceite_en_cadena(titulo, es_vw_25, cantidad)
+    if not resultados:
+        resultados = detectar_aceite_en_cadena(f"{titulo} {sku_ml}", es_vw_25, cantidad)
+
+    return resultados
 
 def analizar_producto(titulo, sku_ml, cantidad):
     t = normalizar_texto(titulo)
